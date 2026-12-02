@@ -47,7 +47,7 @@ class PlannerPanel:
         url = os.environ.get('CISEI_PLANNING_BASE_URL', 'http://cisei-planning-stack-network-service-1:8080').strip()
         client = PlanningClient(url, workspace=str(folder.parent.parent), timeout=7200.0)
         project = PlanningProject(str(folder))
-        return client, project, client.open_project(project, planner='graph')
+        return client, project, client.open_project(project, planner='cell')
 
     @staticmethod
     def _plot_html(result, kind, path):
@@ -203,7 +203,7 @@ class PlannerPanel:
                             return ('map', kind if kind == 'candidate' else 'saved', document)
                         if action == 'abrir':
                             self._sessions[key] = self._open_sdk(folder)
-                            return 'Sessão aberta com planner=graph.'
+                            return 'Sessão aberta com planner=cell.'
                         if key not in self._sessions:
                             raise RuntimeError('Abra primeiro o projeto no SDK.')
                         client, project, scenario = self._sessions[key]

@@ -1,4 +1,9 @@
 from pathlib import Path
+import csv
+import tomllib
+import uuid
+from urllib.parse import quote
+from vibeplanner_auth import HUB_PUBLIC_URL
 import re
 import sys
 import json
@@ -609,9 +614,123 @@ def index(request: Request):
         with ui.column().classes('portal-card p-6 w-full gap-4') as planner_card:
             planner_panel = PlannerPanel(project_folder=lambda: project_folder())
 
+        def validate_planning_files(p):
+            with (p / "scenario.toml").open("rb") as f:
+                spec = tomllib.load(f)
+            if not spec.get("scenario", {}).get("working_crs"):
+                raise ValueError("working_crs ausente.")
+            instances = spec.get("instances", {})
+            source = instances.get("source")
+            column = instances.get("profile_column")
+            if not isinstance(source, str) or not source or not isinstance(column, str) or not column:
+                raise ValueError("instances.source ou profile_column ausente.")
+            if instances.get("format") != "csv":
+                raise ValueError("instances.format deve ser csv.")
+            devices = spec.get("devices", {})
+            interfaces = spec.get("interfaces", {})
+            antennas = spec.get("antennas", {})
+            metrics = spec.get("metrics", {})
+            if not all(isinstance(x, dict) and x for x in (devices, interfaces, antennas, metrics)):
+                raise ValueError("Seções de dispositivos, interfaces, antenas ou métricas ausentes.")
+            for key, device in devices.items():
+                refs = device.get("interfaces", [])
+                if not isinstance(refs, list) or not refs or any(ref not in interfaces for ref in refs):
+                    raise ValueError(f"Interfaces inválidas no dispositivo {key}.")
+            for key, interface in interfaces.items():
+                if interface.get("antenna_id") not in antennas or interface.get("tech") not in metrics:
+                    raise ValueError(f"Antena ou métrica inválida na interface {key}.")
+            def check_csv(path, profile_column, check_profiles):
+                path = path.resolve()
+                if not path.is_relative_to(p) or not path.is_file():
+                    raise ValueError(f"Arquivo ausente ou inválido: {path.name}.")
+                with path.open(encoding="utf-8-sig", newline="") as f:
+                    reader = csv.DictReader(f)
+                    if not {"site_id", profile_column} <= set(reader.fieldnames or []):
+                        raise ValueError(f"Colunas obrigatórias ausentes em {path.name}.")
+                    ids = set()
+                    for row in reader:
+                        sid = (row.get("site_id") or "").strip()
+                        profile = (row.get(profile_column) or "").strip()
+                        if not sid or sid in ids or not profile or (check_profiles and profile not in devices):
+                            raise ValueError(f"Registro ou perfil inválido em {path.name}: {sid} / {profile}.")
+                        ids.add(sid)
+                    if not ids:
+                        raise ValueError(f"{path.name} vazio.")
+            src = (p / source).resolve()
+            check_csv(p / "nodes.csv", "device_profile", src == (p / "nodes.csv").resolve())
+            if src != (p / "nodes.csv").resolve() or column != "device_profile":
+                check_csv(src, column, True)
+            return p
+
+
         def open_planner():
-            planner_panel.refresh()
-            ui.run_javascript('document.getElementById("c' + str(planner_card.id) + '").scrollIntoView({behavior:"smooth",block:"start"})')
+            try:
+                workspace = require_authenticated_workspace().resolve()
+
+                folder = project_folder()
+
+                if folder is None:
+                    raise ValueError("Selecione um projeto.")
+
+                root = workspace / "projects"
+
+                if root.is_symlink() or folder.is_symlink():
+                    raise PermissionError("Diretório não autorizado.")
+
+                folder = folder.resolve()
+
+                if folder.parent != root:
+                    raise PermissionError("Projeto não autorizado.")
+
+                for name in ("scenario.toml", "nodes.csv"):
+                    if (folder / name).is_symlink():
+                        raise PermissionError(f"Arquivo não autorizado: {name}")
+
+                validate_planning_files(folder)
+
+                notebook_name = "CISEI_Planning_and_link_inspection.ipynb"
+
+                context = workspace / ".cisei_planning_context.json"
+                temporary = workspace / (".cisei_context_" + uuid.uuid4().hex)
+
+                try:
+                    with temporary.open("x", encoding="utf-8") as stream:
+                        json.dump(
+                            {"project": folder.name, "created": time.time()},
+                            stream,
+                        )
+                        stream.flush()
+                        os.fsync(stream.fileno())
+
+                    os.replace(temporary, context)
+
+                finally:
+                    temporary.unlink(missing_ok=True)
+
+                hub_url = HUB_PUBLIC_URL.rstrip("/")
+
+                if hub_url.endswith("/hub"):
+                    hub_url = hub_url[:-4]
+
+                url = (
+                    hub_url
+                    + "/hub/user-redirect/lab?cisei_project="
+                    + quote(folder.name, safe="")
+                )
+
+                ui.notify(
+                    f"Projeto preparado: {folder.name}",
+                    type="positive",
+                )
+
+                ui.navigate.to(url, new_tab=True)
+
+            except Exception as exc:
+                ui.notify(
+                    f"Não foi possível abrir o planejador: {exc}",
+                    type="negative",
+                )
+
 
         current_parts = []
         agent_instances = {}  # BuilderState por projeto (não agentes legados)
